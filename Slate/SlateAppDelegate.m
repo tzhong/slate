@@ -427,21 +427,60 @@ OSStatus OnModifiersChangedEvent(EventHandlerCallRef nextHandler, EventRef theEv
   return noErr;
 }
 
+- (void)checkAccessibilityTrust {
+  // Check if this process is trusted for Accessibility (no system prompt; our own alert below handles it)
+  NSDictionary *axOptions = @{(__bridge id)kAXTrustedCheckOptionPrompt: @NO};
+  if (!AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)axOptions)) {
+    NSAlert *alert = [SlateConfig warningAlertWithKeyEquivalents: [NSArray arrayWithObjects:@"Open System Settings", @"Quit", nil]];
+    [alert setMessageText:@"Slate needs Accessibility permission to run."];
+    [alert setInformativeText:@"Enable Slate in System Settings > Privacy & Security > Accessibility (use the + button if it is not listed). Slate will restart automatically once permission is granted."];
+    [alert setAlertStyle:NSCriticalAlertStyle];
+    NSInteger alertIndex = [alert runModal];
+    if (alertIndex == NSAlertFirstButtonReturn) {
+      SlateLogger(@"User wants to enable Accessibility access");
+      [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+      // Event taps need the grant at creation time, so relaunch once it is given
+      accessibilityPollTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 target:self selector:@selector(pollAccessibilityTrust:) userInfo:nil repeats:YES];
+    }
+    else {
+      SlateLogger(@"User selected quit");
+      [NSApp terminate:nil];
+    }
+  }
+}
+
+- (void)pollAccessibilityTrust:(NSTimer *)timer {
+  if (AXIsProcessTrusted()) {
+    SlateLogger(@"Accessibility access granted, relaunching");
+    [timer invalidate];
+    accessibilityPollTimer = nil;
+    [self relaunch];
+  }
+}
+
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
   if (cmdTabBinding > 0 || cmdShiftTabBinding > 0) {
     CFMachPortRef keyDownEventTap;
     CFRunLoopSourceRef keyDownRunLoopSource;
     keyDownEventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, 0, CGEventMaskBit(kCGEventKeyDown), EatAppSwitcherCallback, (__bridge void *)self);
-    keyDownRunLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyDownEventTap, 0);
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), keyDownRunLoopSource, kCFRunLoopCommonModes);
-    CGEventTapEnable(keyDownEventTap, true);
+    if (keyDownEventTap == NULL) {
+      SlateLogger(@"CGEventTapCreate (key down) failed; Accessibility/Input Monitoring permission is likely missing");
+    } else {
+      keyDownRunLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyDownEventTap, 0);
+      CFRunLoopAddSource(CFRunLoopGetCurrent(), keyDownRunLoopSource, kCFRunLoopCommonModes);
+      CGEventTapEnable(keyDownEventTap, true);
+    }
 
     CFMachPortRef keyUpEventTap;
     CFRunLoopSourceRef keyUpRunLoopSource;
     keyUpEventTap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, 0, CGEventMaskBit(kCGEventKeyUp), EatAppSwitcherResetCallback, (__bridge void *)self);
-    keyUpRunLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyUpEventTap, 0);
-    CFRunLoopAddSource(CFRunLoopGetCurrent(), keyUpRunLoopSource, kCFRunLoopCommonModes);
-    CGEventTapEnable(keyUpEventTap, true);
+    if (keyUpEventTap == NULL) {
+      SlateLogger(@"CGEventTapCreate (key up) failed; Accessibility/Input Monitoring permission is likely missing");
+    } else {
+      keyUpRunLoopSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, keyUpEventTap, 0);
+      CFRunLoopAddSource(CFRunLoopGetCurrent(), keyUpRunLoopSource, kCFRunLoopCommonModes);
+      CGEventTapEnable(keyUpEventTap, true);
+    }
   }
 }
 
@@ -502,24 +541,8 @@ OSStatus OnModifiersChangedEvent(EventHandlerCallRef nextHandler, EventRef theEv
     keyUpLock = [[NSObject alloc] init];
   }
 
-  // Check if Accessibility API is enabled
-  if (!AXAPIEnabled()) {
-    NSAlert *alert = [SlateConfig warningAlertWithKeyEquivalents: [NSArray arrayWithObjects:@"Enable", @"Quit", nil]];
-    [alert setMessageText:[NSString stringWithFormat:@"Slate cannot run without \"Access for assistive devices\". Would you like to enable it?"]];
-    [alert setInformativeText:[NSString stringWithFormat:@"You may be prompted for your administrator password."]];
-    [alert setAlertStyle:NSCriticalAlertStyle];
-    NSInteger alertIndex = [alert runModal];
-    if (alertIndex == NSAlertFirstButtonReturn) {
-      SlateLogger(@"User wants to enable Access for assistive devices");
-      NSDictionary* errorDictionary;
-      NSAppleScript* applescript = [[NSAppleScript alloc] initWithSource:@"tell application \"System Events\" to set UI elements enabled to true"];
-      [applescript executeAndReturnError:&errorDictionary];
-    }
-    else if (alertIndex == NSAlertSecondButtonReturn) {
-      SlateLogger(@"User selected quit");
-      [NSApp terminate:nil];
-    }
-  }
+  // Ask for Accessibility after launch completes so the dialog is reachable by assistive tools
+  [self performSelector:@selector(checkAccessibilityTrust) withObject:nil afterDelay:0];
 
   // Read Config
   [self loadConfig];

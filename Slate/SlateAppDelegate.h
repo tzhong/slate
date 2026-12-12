@@ -38,6 +38,7 @@
   IBOutlet NSWindow *configHelper;
   IBOutlet NSTextView *configHelperTextView;
   NSStatusItem *statusItem;
+  NSTimer *accessibilityPollTimer;
   NSWindowController *windowInfoController;
   NSWindowController *configHelperController;
   HintOperation *currentHintOperation;
@@ -78,6 +79,7 @@
 - (IBAction)currentWindowInfo;
 - (IBAction)configurationHelper;
 - (IBAction)aboutWindow;
+- (void)checkAccessibilityTrust;
 - (void)loadConfig;
 - (void)registerHotKeys;
 - (void)createSnapshotOperations;
